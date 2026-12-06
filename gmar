@@ -1,0 +1,1163 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- โหลด WindUI
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+
+-- ==========================================
+-- ระบบ Save / Load Config
+-- ==========================================
+local CONFIG_FOLDER = "WindUI_MM2_Hub"
+local CONFIG_FILE = CONFIG_FOLDER .. "/mm2_config.json"
+
+local DefaultState = {
+	-- ESP
+	RoleESP = false,
+	ShowNames = true,
+	ShowDistance = true,
+	GunDropESP = false,
+	CoinESP = false,
+
+	-- Auto Farm
+	AutoCoinFarm = false,
+	FarmSpeed = 26,
+	FarmMode = "Tween",
+	AutoGrabGun = false,
+	AutoEndHide = false,
+
+	-- Combat & Role Tools
+	AutoClickShoot = false,
+	AutoShootMurderer = false,
+	LockCameraMurderer = false,
+	PredictMovement = 0.14,
+	KillAuraRange = 15,
+	AutoKnifeAura = false,
+
+	-- Player & Movement
+	WalkSpeedEnabled = false,
+	WalkSpeed = 16,
+	JumpPowerEnabled = false,
+	JumpPower = 50,
+	Gravity = workspace.Gravity,
+	InfJump = false,
+	Noclip = false,
+
+	-- Visual & Misc
+	PurpleTheme = false,
+	Fullbright = false,
+	FOV = 70,
+	AntiAFK = true,
+}
+
+local State = {}
+for k, v in pairs(DefaultState) do
+	State[k] = v
+end
+
+local function saveConfig()
+	if not (writefile and HttpService) then return end
+	pcall(function()
+		if makefolder and isfolder and not isfolder(CONFIG_FOLDER) then
+			makefolder(CONFIG_FOLDER)
+		end
+		writefile(CONFIG_FILE, HttpService:JSONEncode(State))
+	end)
+end
+
+local function loadConfig()
+	if not (isfile and readfile and HttpService) then return end
+	pcall(function()
+		if isfile(CONFIG_FILE) then
+			local decoded = HttpService:JSONDecode(readfile(CONFIG_FILE))
+			if type(decoded) == "table" then
+				for k, v in pairs(decoded) do
+					if DefaultState[k] ~= nil then
+						State[k] = v
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function resetConfig()
+	for k, v in pairs(DefaultState) do
+		State[k] = v
+	end
+	saveConfig()
+end
+
+loadConfig()
+
+-- สร้างหน้าต่างหลัก
+local Window = WindUI:CreateWindow({
+	Title = "MM2 Ultimate Hub",
+	Icon = "skull",
+	Author = "WindUI Edition",
+	Folder = CONFIG_FOLDER,
+	Size = UDim2.fromOffset(600, 440),
+	Theme = "Dark",
+	Transparent = true,
+	KeySystem = false,
+})
+
+-- ปุ่มเปิด/ปิด GUI บน Topbar
+Window:CreateTopbarButton("ToggleGUI", "panel-left", function()
+	Window:Toggle()
+end, 999)
+
+-- ==========================================
+-- ระบบเปลี่ยน UI เป็นสีม่วง (Purple Theme)
+-- ==========================================
+local PurplePrimary = Color3.fromRGB(138, 43, 226)
+local PurpleAccent = Color3.fromRGB(178, 102, 255)
+local PurpleDark = Color3.fromRGB(36, 18, 58)
+local SavedColors = {}
+
+local function applyPurpleTheme(enabled)
+	pcall(function()
+		if enabled then
+			if Window.SetTheme then
+				pcall(function() Window:SetTheme("Purple") end)
+			end
+
+			local targets = {}
+			if CoreGui then table.insert(targets, CoreGui) end
+			local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+			if pg then table.insert(targets, pg) end
+
+			for _, root in ipairs(targets) do
+				for _, gui in ipairs(root:GetDescendants()) do
+					if gui:IsA("ScreenGui") and (tostring(gui.Name):lower():find("wind") or gui.Name == "MM2_WindUI_ESP") then
+						for _, obj in ipairs(gui:GetDescendants()) do
+							if obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("CanvasGroup") then
+								if not SavedColors[obj] then
+									SavedColors[obj] = { Bg = obj.BackgroundColor3 }
+								end
+								if obj.BackgroundTransparency < 0.95 then
+									obj.BackgroundColor3 = PurpleDark
+								end
+							elseif obj:IsA("UIStroke") then
+								if not SavedColors[obj] then
+									SavedColors[obj] = { Stroke = obj.Color }
+								end
+								obj.Color = PurpleAccent
+							end
+						end
+					end
+				end
+			end
+		else
+			if Window.SetTheme then
+				pcall(function() Window:SetTheme("Dark") end)
+			end
+			for obj, data in pairs(SavedColors) do
+				if obj and obj.Parent then
+					if data.Bg and (obj:IsA("GuiObject")) then
+						obj.BackgroundColor3 = data.Bg
+					elseif data.Stroke and obj:IsA("UIStroke") then
+						obj.Color = data.Stroke
+					end
+				end
+			end
+		end
+	end)
+end
+
+-- ==========================================
+-- ฟังก์ชันตัวช่วยตรวจสอบบทบาทใน MM2
+-- ==========================================
+local function getCharParts(plr)
+	plr = plr or LocalPlayer
+	local char = plr.Character
+	if not char then return nil, nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	return char, hum, hrp
+end
+
+local function hasTool(plr, toolName)
+	local backpack = plr:FindFirstChild("Backpack")
+	if backpack and backpack:FindFirstChild(toolName) then
+		return true
+	end
+	if plr.Character and plr.Character:FindFirstChild(toolName) then
+		return true
+	end
+	return false
+end
+
+local function getPlayerRole(plr)
+	if hasTool(plr, "Knife") then
+		return "Murderer", Color3.fromRGB(255, 55, 55)
+	elseif hasTool(plr, "Gun") then
+		return "Sheriff", Color3.fromRGB(50, 140, 255)
+	else
+		return "Innocent", Color3.fromRGB(60, 230, 110)
+	end
+end
+
+local function findPlayerByRole(targetRole)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and plr.Character then
+			local role = getPlayerRole(plr)
+			if role == targetRole then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+-- คำนวณตำแหน่งดักทางรวมตอนกระโดด (X, Y, Z + แรงโน้มถ่วง)
+local function getPredictedPosition(targetChar)
+	local hrp = targetChar:FindFirstChild("HumanoidRootPart")
+	local upperTorso = targetChar:FindFirstChild("UpperTorso") or targetChar:FindFirstChild("Torso") or hrp
+	if not hrp then return nil end
+
+	local vel = hrp.AssemblyLinearVelocity
+	local t = State.PredictMovement
+	local gravityOffset = Vector3.new(0, 0, 0)
+
+	if math.abs(vel.Y) > 1 then
+		gravityOffset = Vector3.new(0, -0.5 * workspace.Gravity * (t ^ 2), 0)
+	end
+
+	return upperTorso.Position + (vel * t) + gravityOffset
+end
+
+local function triggerAutoClick()
+	pcall(function()
+		if VirtualInputManager and Camera then
+			local vp = Camera.ViewportSize
+			local x, y = vp.X * 0.5, vp.Y * 0.5
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			task.wait(0.02)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		end
+	end)
+end
+
+local function shootAtTarget(targetPlr, withClick)
+	local char, hum, myHRP = getCharParts()
+	if not char or not hum or hum.Health <= 0 or not myHRP then
+		return false, "ไม่พบตัวละครของคุณ"
+	end
+
+	if not targetPlr or not targetPlr.Character then
+		return false, "ไม่พบฆาตกร"
+	end
+
+	local targetHRP = targetPlr.Character:FindFirstChild("HumanoidRootPart")
+	local targetHum = targetPlr.Character:FindFirstChildOfClass("Humanoid")
+	if not targetHRP or not targetHum or targetHum.Health <= 0 then
+		return false, "ฆาตกรไม่อยู่ในสถานะพร้อมถูกยิง"
+	end
+
+	local gun = char:FindFirstChild("Gun") or (LocalPlayer.Backpack and LocalPlayer.Backpack:FindFirstChild("Gun"))
+	if not gun then
+		return false, "คุณไม่ได้ถือปืนอยู่ในรอบนี้"
+	end
+
+	if gun.Parent ~= char then
+		hum:EquipTool(gun)
+		task.wait(0.05)
+	end
+
+	local hitPos = getPredictedPosition(targetPlr.Character) or targetHRP.Position
+	local dirToTarget = (hitPos - myHRP.Position)
+	local closeOrigin = dirToTarget.Magnitude > 0.01 and (hitPos - (dirToTarget.Unit * 1.5)) or myHRP.Position
+
+	myHRP.CFrame = CFrame.lookAt(myHRP.Position, Vector3.new(hitPos.X, myHRP.Position.Y, hitPos.Z))
+	if Camera then
+		Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, hitPos)
+	end
+
+	local gunRemote = gun:FindFirstChild("KnifeLocal")
+		or gun:FindFirstChildWhichIsA("RemoteFunction", true)
+		or gun:FindFirstChildWhichIsA("RemoteEvent", true)
+
+	if gunRemote then
+		if gunRemote:IsA("RemoteFunction") then
+			pcall(function()
+				gunRemote:InvokeServer(1, hitPos, "AH2")
+			end)
+			pcall(function()
+				gunRemote:InvokeServer(closeOrigin, hitPos)
+			end)
+		elseif gunRemote:IsA("RemoteEvent") then
+			pcall(function()
+				gunRemote:FireServer(1, hitPos, "AH2")
+			end)
+			pcall(function()
+				gunRemote:FireServer(closeOrigin, hitPos)
+			end)
+		end
+	end
+
+	pcall(function()
+		gun:Activate()
+	end)
+
+	if withClick then
+		triggerAutoClick()
+	end
+
+	return true
+end
+
+local function findGunDrop()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj.Name == "GunDrop" and obj:IsA("BasePart") then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function findCoinContainer()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj.Name == "CoinContainer" and obj:IsA("Instance") then
+			return obj
+		end
+	end
+	return nil
+end
+
+local function applyMovementStats()
+	local _, hum = getCharParts()
+	if not hum then return end
+	hum.WalkSpeed = State.WalkSpeedEnabled and State.WalkSpeed or 16
+	if hum.UseJumpPower then
+		hum.JumpPower = State.JumpPowerEnabled and State.JumpPower or 50
+	end
+end
+
+-- ==========================================
+-- 1. แท็บมองทะลุ (ESP & Visuals)
+-- ==========================================
+local ESPTab = Window:Tab({
+	Title = "มองทะลุ (ESP)",
+	Icon = "eye",
+})
+
+local PlayerESPSection = ESPTab:Section({
+	Title = "ESP แยกบทบาทผู้เล่น",
+	Opened = true,
+})
+
+PlayerESPSection:Toggle({
+	Title = "เปิด ESP แยกสี (ฆาตกร=แดง / ตำรวจ=ฟ้า / คนดี=เขียว)",
+	Default = State.RoleESP,
+	Callback = function(v)
+		State.RoleESP = v
+		saveConfig()
+	end,
+})
+
+PlayerESPSection:Toggle({
+	Title = "แสดงชื่อและบทบาทบนหัว",
+	Default = State.ShowNames,
+	Callback = function(v)
+		State.ShowNames = v
+		saveConfig()
+	end,
+})
+
+PlayerESPSection:Toggle({
+	Title = "แสดงระยะห่าง (Studs)",
+	Default = State.ShowDistance,
+	Callback = function(v)
+		State.ShowDistance = v
+		saveConfig()
+	end,
+})
+
+local ItemESPSection = ESPTab:Section({
+	Title = "ESP ปืนตก & เหรียญ",
+	Opened = true,
+})
+
+ItemESPSection:Toggle({
+	Title = "ไฮไลต์ตำแหน่งปืนที่ตก (GunDrop ESP)",
+	Default = State.GunDropESP,
+	Callback = function(v)
+		State.GunDropESP = v
+		saveConfig()
+	end,
+})
+
+ItemESPSection:Toggle({
+	Title = "ไฮไลต์เหรียญในด่าน (Coin ESP)",
+	Default = State.CoinESP,
+	Callback = function(v)
+		State.CoinESP = v
+		saveConfig()
+	end,
+})
+
+-- ==========================================
+-- 2. แท็บออโต้ฟาร์ม (Auto Farm)
+-- ==========================================
+local FarmTab = Window:Tab({
+	Title = "ออโต้ฟาร์ม",
+	Icon = "coins",
+})
+
+local CoinFarmSection = FarmTab:Section({
+	Title = "ฟาร์มเหรียญอัตโนมัติ",
+	Opened = true,
+})
+
+CoinFarmSection:Toggle({
+	Title = "เปิดใช้งาน Auto Coin Farm",
+	Default = State.AutoCoinFarm,
+	Callback = function(v)
+		State.AutoCoinFarm = v
+		saveConfig()
+	end,
+})
+
+CoinFarmSection:Dropdown({
+	Title = "รูปแบบการเก็บเหรียญ",
+	Values = { "Tween", "Teleport" },
+	Value = State.FarmMode,
+	Callback = function(v)
+		State.FarmMode = v
+		saveConfig()
+	end,
+})
+
+CoinFarmSection:Slider({
+	Title = "ความเร็วบินเก็บเหรียญ (โหมด Tween)",
+	Step = 1,
+	Value = {
+		Min = 15,
+		Max = 50,
+		Default = State.FarmSpeed,
+	},
+	Callback = function(v)
+		State.FarmSpeed = tonumber(v) or 26
+		saveConfig()
+	end,
+})
+
+local SurvivalFarmSection = FarmTab:Section({
+	Title = "เก็บปืน & เอาตัวรอด",
+	Opened = true,
+})
+
+SurvivalFarmSection:Toggle({
+	Title = "วิ่งไปเก็บปืนอัตโนมัติเมื่อตำรวจตาย (Auto Grab Gun)",
+	Default = State.AutoGrabGun,
+	Callback = function(v)
+		State.AutoGrabGun = v
+		saveConfig()
+	end,
+})
+
+SurvivalFarmSection:Toggle({
+	Title = "ซ่อนตัวบนฟ้าอัตโนมัติเมื่อเก็บเหรียญครบ",
+	Default = State.AutoEndHide,
+	Callback = function(v)
+		State.AutoEndHide = v
+		saveConfig()
+	end,
+})
+
+-- ==========================================
+-- 3. แท็บต่อสู้ (Combat & Roles)
+-- ==========================================
+local CombatTab = Window:Tab({
+	Title = "ต่อสู้ (Combat)",
+	Icon = "crosshair",
+})
+
+local SheriffSection = CombatTab:Section({
+	Title = "ล็อกเป้า & ยิงฆาตกร 100% (Lock & Shoot Murderer)",
+	Opened = true,
+})
+
+SheriffSection:Button({
+	Title = "ยิงฆาตกรทันที + คลิกยิง (อยู่ตรงไหน/กระโดดก็โดน)",
+	Callback = function()
+		local murderer = findPlayerByRole("Murderer")
+		if not murderer then
+			WindUI:Notify({ Title = "ไม่พบฆาตกร", Content = "ไม่พบผู้เล่นที่เป็นฆาตกรในรอบนี้", Duration = 2.5 })
+			return
+		end
+
+		local ok, err = shootAtTarget(murderer, true)
+		if not ok then
+			WindUI:Notify({ Title = "ยิงไม่สำเร็จ", Content = err or "เกิดข้อผิดพลาด", Duration = 2.5 })
+		end
+	end,
+})
+
+SheriffSection:Toggle({
+	Title = "ยิงกดคลิกออโต้ฆาตกร (Auto Click Shoot)",
+	Default = State.AutoClickShoot,
+	Callback = function(v)
+		State.AutoClickShoot = v
+		if v then
+			State.LockCameraMurderer = true
+		end
+		saveConfig()
+	end,
+})
+
+SheriffSection:Toggle({
+	Title = "ล็อกเป้า + ยิงรัวฆาตกรอัตโนมัติ (Auto Lock & Shoot)",
+	Default = State.AutoShootMurderer,
+	Callback = function(v)
+		State.AutoShootMurderer = v
+		if v then
+			State.LockCameraMurderer = true
+		end
+		saveConfig()
+	end,
+})
+
+SheriffSection:Toggle({
+	Title = "ล็อกกล้องติดตัวฆาตกรตลอดเวลา (Hard Lock Camera)",
+	Default = State.LockCameraMurderer,
+	Callback = function(v)
+		State.LockCameraMurderer = v
+		saveConfig()
+	end,
+})
+
+SheriffSection:Slider({
+	Title = "ค่าดักทางกระสุน (Prediction)",
+	Step = 0.01,
+	Value = {
+		Min = 0,
+		Max = 0.35,
+		Default = State.PredictMovement,
+	},
+	Callback = function(v)
+		State.PredictMovement = tonumber(v) or 0.14
+		saveConfig()
+	end,
+})
+
+local MurdererSection = CombatTab:Section({
+	Title = "ฟังก์ชันฝั่งฆาตกร (Murderer)",
+	Opened = true,
+})
+
+MurdererSection:Toggle({
+	Title = "ออโต้ฟันคนใกล้ตัว (Knife Aura)",
+	Default = State.AutoKnifeAura,
+	Callback = function(v)
+		State.AutoKnifeAura = v
+		saveConfig()
+	end,
+})
+
+MurdererSection:Slider({
+	Title = "ระยะ Knife Aura (Studs)",
+	Step = 1,
+	Value = {
+		Min = 5,
+		Max = 30,
+		Default = State.KillAuraRange,
+	},
+	Callback = function(v)
+		State.KillAuraRange = tonumber(v) or 15
+		saveConfig()
+	end,
+})
+
+MurdererSection:Button({
+	Title = "ฆ่าทั้งเซิร์ฟเวอร์ (Kill All - ต้องถือมีด)",
+	Callback = function()
+		local char, _, myHRP = getCharParts()
+		if not char or not myHRP then return end
+
+		local knife = char:FindFirstChild("Knife") or (LocalPlayer.Backpack and LocalPlayer.Backpack:FindFirstChild("Knife"))
+		if not knife then
+			WindUI:Notify({ Title = "ไม่มีมีด", Content = "คุณไม่ได้เป็นฆาตกรในรอบนี้", Duration = 2.5 })
+			return
+		end
+
+		if knife.Parent ~= char then
+			knife.Parent = char
+			task.wait(0.1)
+		end
+
+		local oldCFrame = myHRP.CFrame
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer and plr.Character then
+				local targetHRP = plr.Character:FindFirstChild("HumanoidRootPart")
+				local targetHum = plr.Character:FindFirstChildOfClass("Humanoid")
+				if targetHRP and targetHum and targetHum.Health > 0 then
+					myHRP.CFrame = targetHRP.CFrame * CFrame.new(0, 0, 1.5)
+					knife:Activate()
+					task.wait(0.15)
+				end
+			end
+		end
+		myHRP.CFrame = oldCFrame
+	end,
+})
+
+-- ==========================================
+-- 4. แท็บวาร์ป (Teleport)
+-- ==========================================
+local TeleportTab = Window:Tab({
+	Title = "วาร์ป (Teleport)",
+	Icon = "map-pin",
+})
+
+local QuickTpSection = TeleportTab:Section({
+	Title = "วาร์ปด่วนตามบทบาท & ไอเทม",
+	Opened = true,
+})
+
+QuickTpSection:Button({
+	Title = "วาร์ปไปเก็บปืนที่ตก (TP to Gun)",
+	Callback = function()
+		local _, _, myHRP = getCharParts()
+		local gunDrop = findGunDrop()
+		if myHRP and gunDrop then
+			local oldPos = myHRP.CFrame
+			myHRP.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0)
+			task.wait(0.25)
+			myHRP.CFrame = oldPos
+		else
+			WindUI:Notify({ Title = "ไม่พบปืน", Content = "ยังไม่มีปืนตกอยู่ในด่าน", Duration = 2.5 })
+		end
+	end,
+})
+
+QuickTpSection:Button({
+	Title = "วาร์ปไปหาฆาตกร (TP to Murderer)",
+	Callback = function()
+		local _, _, myHRP = getCharParts()
+		local m = findPlayerByRole("Murderer")
+		local mHRP = m and m.Character and m.Character:FindFirstChild("HumanoidRootPart")
+		if myHRP and mHRP then
+			myHRP.CFrame = mHRP.CFrame * CFrame.new(0, 0, 4)
+		end
+	end,
+})
+
+QuickTpSection:Button({
+	Title = "วาร์ปไปหาตำรวจ (TP to Sheriff)",
+	Callback = function()
+		local _, _, myHRP = getCharParts()
+		local s = findPlayerByRole("Sheriff")
+		local sHRP = s and s.Character and s.Character:FindFirstChild("HumanoidRootPart")
+		if myHRP and sHRP then
+			myHRP.CFrame = sHRP.CFrame * CFrame.new(0, 0, 4)
+		end
+	end,
+})
+
+QuickTpSection:Button({
+	Title = "วาร์ปกลับห้องล็อบบี้ (TP to Lobby)",
+	Callback = function()
+		local _, _, myHRP = getCharParts()
+		local lobby = workspace:FindFirstChild("Lobby", true)
+		local spawnLoc = lobby and lobby:FindFirstChildWhichIsA("SpawnLocation", true)
+		if myHRP and spawnLoc then
+			myHRP.CFrame = spawnLoc.CFrame + Vector3.new(0, 4, 0)
+		end
+	end,
+})
+
+local PlayerTpSection = TeleportTab:Section({
+	Title = "วาร์ปหาผู้เล่นที่เลือก",
+	Opened = true,
+})
+
+local SelectedPlayer = nil
+local PlayerDropdown = PlayerTpSection:Dropdown({
+	Title = "รายชื่อผู้เล่น",
+	Values = {},
+	Callback = function(v)
+		SelectedPlayer = v
+	end,
+})
+
+local function refreshPlayers()
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			table.insert(list, plr.Name)
+		end
+	end
+	if PlayerDropdown and PlayerDropdown.Refresh then
+		PlayerDropdown:Refresh(list, true)
+	end
+end
+
+PlayerTpSection:Button({
+	Title = "รีเฟรชรายชื่อ",
+	Callback = refreshPlayers,
+})
+
+PlayerTpSection:Button({
+	Title = "วาร์ปไปหาผู้เล่นที่เลือก",
+	Callback = function()
+		local _, _, myHRP = getCharParts()
+		local target = SelectedPlayer and Players:FindFirstChild(SelectedPlayer)
+		local tHRP = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+		if myHRP and tHRP then
+			myHRP.CFrame = tHRP.CFrame * CFrame.new(0, 0, 3)
+		end
+	end,
+})
+
+refreshPlayers()
+Players.PlayerAdded:Connect(refreshPlayers)
+Players.PlayerRemoving:Connect(refreshPlayers)
+
+-- ==========================================
+-- 5. แท็บผู้เล่น (Player)
+-- ==========================================
+local PlayerTab = Window:Tab({
+	Title = "ผู้เล่น (Player)",
+	Icon = "user",
+})
+
+local MoveSection = PlayerTab:Section({
+	Title = "ความเร็ว & การเคลื่อนที่",
+	Opened = true,
+})
+
+MoveSection:Toggle({
+	Title = "เปิดใช้ความเร็วเดิน (WalkSpeed)",
+	Default = State.WalkSpeedEnabled,
+	Callback = function(v)
+		State.WalkSpeedEnabled = v
+		applyMovementStats()
+		saveConfig()
+	end,
+})
+
+MoveSection:Slider({
+	Title = "ความเร็วเดิน",
+	Step = 1,
+	Value = { Min = 16, Max = 200, Default = State.WalkSpeed },
+	Callback = function(v)
+		State.WalkSpeed = tonumber(v) or 16
+		applyMovementStats()
+		saveConfig()
+	end,
+})
+
+MoveSection:Toggle({
+	Title = "เปิดใช้พลังกระโดด (JumpPower)",
+	Default = State.JumpPowerEnabled,
+	Callback = function(v)
+		State.JumpPowerEnabled = v
+		applyMovementStats()
+		saveConfig()
+	end,
+})
+
+MoveSection:Slider({
+	Title = "พลังกระโดด",
+	Step = 1,
+	Value = { Min = 50, Max = 250, Default = State.JumpPower },
+	Callback = function(v)
+		State.JumpPower = tonumber(v) or 50
+		applyMovementStats()
+		saveConfig()
+	end,
+})
+
+MoveSection:Toggle({
+	Title = "กระโดดไม่จำกัด (Infinite Jump)",
+	Default = State.InfJump,
+	Callback = function(v)
+		State.InfJump = v
+		saveConfig()
+	end,
+})
+
+MoveSection:Toggle({
+	Title = "เดินทะลุกำแพง (Noclip)",
+	Default = State.Noclip,
+	Callback = function(v)
+		State.Noclip = v
+		saveConfig()
+	end,
+})
+
+-- ==========================================
+-- 6. แท็บภาพ & ระบบ (Misc & Settings)
+-- ==========================================
+local MiscTab = Window:Tab({
+	Title = "อื่นๆ & ตั้งค่า",
+	Icon = "settings",
+})
+
+local VisualSection = MiscTab:Section({
+	Title = "ภาพและกล้อง",
+	Opened = true,
+})
+
+VisualSection:Toggle({
+	Title = "เปลี่ยน UI เป็นสีม่วง (Purple Theme)",
+	Default = State.PurpleTheme,
+	Callback = function(v)
+		State.PurpleTheme = v
+		applyPurpleTheme(v)
+		saveConfig()
+	end,
+})
+
+VisualSection:Toggle({
+	Title = "แมพสว่างทั้งฉาก (Fullbright)",
+	Default = State.Fullbright,
+	Callback = function(v)
+		State.Fullbright = v
+		if v then
+			Lighting.Brightness = 2
+			Lighting.ClockTime = 14
+			Lighting.FogEnd = 100000
+			Lighting.GlobalShadows = false
+		else
+			Lighting.Brightness = 1
+			Lighting.GlobalShadows = true
+		end
+		saveConfig()
+	end,
+})
+
+VisualSection:Slider({
+	Title = "มุมมองกล้อง (FOV)",
+	Step = 1,
+	Value = { Min = 70, Max = 120, Default = State.FOV },
+	Callback = function(v)
+		State.FOV = tonumber(v) or 70
+		if Camera then
+			Camera.FieldOfView = State.FOV
+		end
+		saveConfig()
+	end,
+})
+
+local SystemSection = MiscTab:Section({
+	Title = "ระบบ & บันทึกการตั้งค่า",
+	Opened = true,
+})
+
+SystemSection:Toggle({
+	Title = "กันหลุด AFK (Anti-AFK)",
+	Default = State.AntiAFK,
+	Callback = function(v)
+		State.AntiAFK = v
+		saveConfig()
+	end,
+})
+
+SystemSection:Button({
+	Title = "บันทึกการตั้งค่าตอนนี้ (Save Config)",
+	Callback = function()
+		saveConfig()
+		WindUI:Notify({
+			Title = "บันทึกสำเร็จ",
+			Content = "บันทึกสถานะปุ่มและการตั้งค่าทั้งหมดเรียบร้อยแล้ว",
+			Duration = 2.5,
+		})
+	end,
+})
+
+SystemSection:Button({
+	Title = "รีเซ็ตการตั้งค่าเริ่มต้น (Reset Config)",
+	Callback = function()
+		resetConfig()
+		applyPurpleTheme(State.PurpleTheme)
+		WindUI:Notify({
+			Title = "รีเซ็ตแล้ว",
+			Content = "คืนค่าการตั้งค่าทั้งหมดเป็นค่าเริ่มต้น",
+			Duration = 2.5,
+		})
+	end,
+})
+
+SystemSection:Button({
+	Title = "เช็กบทบาทในรอบนี้ (แจ้งเตือนใครเป็นใคร)",
+	Callback = function()
+		local m = findPlayerByRole("Murderer")
+		local s = findPlayerByRole("Sheriff")
+		WindUI:Notify({
+			Title = "ข้อมูลบทบาทในรอบนี้",
+			Content = string.format("ฆาตกร: %s | ตำรวจ: %s", m and m.DisplayName or "ไม่พบ", s and s.DisplayName or "ไม่พบ"),
+			Duration = 5,
+		})
+	end,
+})
+
+-- นำค่าที่โหลดจาก Config มาใช้ทันทีเมื่อเปิดสคริปต์
+task.defer(function()
+	applyMovementStats()
+	if Camera then
+		Camera.FieldOfView = State.FOV
+	end
+	if State.Fullbright then
+		Lighting.Brightness = 2
+		Lighting.ClockTime = 14
+		Lighting.FogEnd = 100000
+		Lighting.GlobalShadows = false
+	end
+	if State.PurpleTheme then
+		applyPurpleTheme(true)
+	end
+end)
+
+-- ==========================================
+-- ระบบ ESP Manager & ลูปการทำงานเบื้องหลัง
+-- ==========================================
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "MM2_WindUI_ESP"
+ESPFolder.Parent = CoreGui
+
+local function clearESP()
+	for _, item in ipairs(ESPFolder:GetChildren()) do
+		item:Destroy()
+	end
+end
+
+local function refreshESP()
+	clearESP()
+	local _, _, myHRP = getCharParts()
+
+	if State.RoleESP then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer and plr.Character then
+				local char = plr.Character
+				local head = char:FindFirstChild("Head")
+				local root = char:FindFirstChild("HumanoidRootPart")
+				local hum = char:FindFirstChildOfClass("Humanoid")
+				if head and root and hum and hum.Health > 0 then
+					local role, color = getPlayerRole(plr)
+
+					local hl = Instance.new("Highlight")
+					hl.Adornee = char
+					hl.FillColor = State.PurpleTheme and PurplePrimary or color
+					hl.OutlineColor = State.PurpleTheme and PurpleAccent or Color3.new(1, 1, 1)
+					hl.FillTransparency = 0.5
+					hl.Parent = ESPFolder
+
+					if State.ShowNames or State.ShowDistance then
+						local bb = Instance.new("BillboardGui")
+						bb.Adornee = head
+						bb.Size = UDim2.new(0, 200, 0, 42)
+						bb.StudsOffset = Vector3.new(0, 2.6, 0)
+						bb.AlwaysOnTop = true
+						bb.Parent = ESPFolder
+
+						local txt = Instance.new("TextLabel")
+						txt.Size = UDim2.fromScale(1, 1)
+						txt.BackgroundTransparency = 1
+						txt.TextColor3 = State.PurpleTheme and PurpleAccent or color
+						txt.TextStrokeTransparency = 0.2
+						txt.Font = Enum.Font.GothamBold
+						txt.TextSize = 13
+
+						local nameStr = State.ShowNames and string.format("[%s] %s", role, plr.DisplayName) or ""
+						local distStr = (State.ShowDistance and myHRP) and string.format(" (%dm)", math.floor((root.Position - myHRP.Position).Magnitude)) or ""
+						txt.Text = nameStr .. distStr
+						txt.Parent = bb
+					end
+				end
+			end
+		end
+	end
+
+	if State.GunDropESP then
+		local gunDrop = findGunDrop()
+		if gunDrop then
+			local hl = Instance.new("Highlight")
+			hl.Adornee = gunDrop
+			hl.FillColor = State.PurpleTheme and PurpleAccent or Color3.fromRGB(255, 220, 40)
+			hl.OutlineColor = Color3.new(1, 1, 1)
+			hl.FillTransparency = 0.2
+			hl.Parent = ESPFolder
+		end
+	end
+
+	if State.CoinESP then
+		local container = findCoinContainer()
+		if container then
+			for _, coin in ipairs(container:GetChildren()) do
+				if coin:IsA("BasePart") then
+					local hl = Instance.new("Highlight")
+					hl.Adornee = coin
+					hl.FillColor = State.PurpleTheme and PurplePrimary or Color3.fromRGB(255, 200, 0)
+					hl.FillTransparency = 0.4
+					hl.Parent = ESPFolder
+				end
+			end
+		end
+	end
+end
+
+-- ลูปอัปเดต ESP
+task.spawn(function()
+	while true do
+		if State.RoleESP or State.GunDropESP or State.CoinESP then
+			refreshESP()
+		else
+			clearESP()
+		end
+		task.wait(0.4)
+	end
+end)
+
+-- ลูปล็อกกล้องและตัวละครติดฆาตกรทุกเฟรม (RenderStepped)
+RunService.RenderStepped:Connect(function()
+	if State.LockCameraMurderer or State.AutoClickShoot or State.AutoShootMurderer then
+		local murderer = findPlayerByRole("Murderer")
+		local _, _, myHRP = getCharParts()
+		if murderer and murderer.Character and myHRP then
+			local hum = murderer.Character:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local targetPos = getPredictedPosition(murderer.Character)
+				if targetPos then
+					myHRP.CFrame = CFrame.lookAt(myHRP.Position, Vector3.new(targetPos.X, myHRP.Position.Y, targetPos.Z))
+					if Camera then
+						Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, targetPos)
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- ลูปยิงกดคลิกออโต้ & ยิงรัวฆาตกรอัตโนมัติ
+task.spawn(function()
+	while true do
+		if State.AutoClickShoot or State.AutoShootMurderer then
+			local murderer = findPlayerByRole("Murderer")
+			if murderer then
+				shootAtTarget(murderer, State.AutoClickShoot)
+			end
+		end
+		task.wait(0.12)
+	end
+end)
+
+-- ลูป Auto Coin Farm & Auto Grab Gun
+task.spawn(function()
+	while true do
+		local char, hum, myHRP = getCharParts()
+		if char and hum and myHRP and hum.Health > 0 then
+			-- Auto Grab Gun
+			if State.AutoGrabGun and getPlayerRole(LocalPlayer) == "Innocent" then
+				local gunDrop = findGunDrop()
+				if gunDrop then
+					local saved = myHRP.CFrame
+					myHRP.CFrame = gunDrop.CFrame + Vector3.new(0, 1.5, 0)
+					task.wait(0.2)
+					myHRP.CFrame = saved
+				end
+			end
+
+			-- Auto Coin Farm
+			if State.AutoCoinFarm then
+				local container = findCoinContainer()
+				if container then
+					local nearestCoin = nil
+					local bestDist = math.huge
+					for _, coin in ipairs(container:GetChildren()) do
+						if coin:IsA("BasePart") and coin:FindFirstChildWhichIsA("TouchTransmitter") then
+							local d = (coin.Position - myHRP.Position).Magnitude
+							if d < bestDist then
+								bestDist = d
+								nearestCoin = coin
+							end
+						end
+					end
+
+					if nearestCoin then
+						if State.FarmMode == "Teleport" then
+							myHRP.CFrame = nearestCoin.CFrame
+							task.wait(0.18)
+						else
+							local timeNeeded = math.clamp(bestDist / State.FarmSpeed, 0.05, 3)
+							local tween = TweenService:Create(myHRP, TweenInfo.new(timeNeeded, Enum.EasingStyle.Linear), {
+								CFrame = nearestCoin.CFrame,
+							})
+							tween:Play()
+							tween.Completed:Wait()
+						end
+					elseif State.AutoEndHide then
+						myHRP.CFrame = CFrame.new(0, 250, 0)
+					end
+				end
+			end
+
+			-- Knife Aura
+			if State.AutoKnifeAura then
+				local knife = char:FindFirstChild("Knife")
+				if knife then
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= LocalPlayer and plr.Character then
+							local tHRP = plr.Character:FindFirstChild("HumanoidRootPart")
+							local tHum = plr.Character:FindFirstChildOfClass("Humanoid")
+							if tHRP and tHum and tHum.Health > 0 then
+								if (tHRP.Position - myHRP.Position).Magnitude <= State.KillAuraRange then
+									knife:Activate()
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		task.wait(0.1)
+	end
+end)
+
+-- Noclip & Infinite Jump
+RunService.Stepped:Connect(function()
+	local char = LocalPlayer.Character
+	if (State.Noclip or State.AutoCoinFarm) and char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+	if State.InfJump then
+		local _, hum = getCharParts()
+		if hum then
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end
+	end
+end)
+
+-- Anti-AFK
+LocalPlayer.Idled:Connect(function()
+	if State.AntiAFK then
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end
+end)
+
+-- คืนค่าความเร็วเมื่อเกิดใหม่
+LocalPlayer.CharacterAdded:Connect(function(char)
+	char:WaitForChild("Humanoid", 5)
+	task.wait(0.1)
+	applyMovementStats()
+end)
